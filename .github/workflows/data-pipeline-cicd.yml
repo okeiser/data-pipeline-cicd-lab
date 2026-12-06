@@ -18,20 +18,19 @@ env:
 #
 # YOUR CODE HERE:
 on:
-  # Add your trigger configuration here
-  # Use this structure:
-  # push:
-  #   branches: [main]
-  #   paths-ignore:
-  #     - '**.md'
-  #     - 'README*'
-  #     - 'docs/**'
-  # pull_request:
-  #   branches: [main]  
-  #   paths-ignore:
-  #     - '**.md'
-  #     - 'README*'
-  #     - 'docs/**'
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'README*'
+      - 'docs/**'
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'README*'
+      - 'docs/**'
+  workflow_dispatch:
 
 jobs:
   # PROVIDED CODE - DO NOT MODIFY  
@@ -125,8 +124,8 @@ jobs:
   build:
     name: Build and Package Artifacts
     runs-on: ubuntu-latest
-    # Add job dependency here - should only run after successful testing
-    
+    needs: test
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -214,24 +213,81 @@ jobs:
           
           echo "✅ Docker configuration validation completed"
           
-      # Add your build simulation steps here:
-      # 1. Simulate Docker build process with platform support
-      # 2. Create version tags using Git SHA and latest
-      # 3. Create build artifacts (files simulating Docker images)
-      # 4. Upload artifacts for deployment job using actions/upload-artifact@v3
-      # 
-      # Suggested steps to implement:
-      # - name: Simulate Docker build process
-      # - name: Create version tags  
-      # - name: Generate build artifacts
-      # - name: Upload build artifacts
-      # - name: Build validation summary
-      #
-      # Hints:
-      # - Use ${{ github.sha }} for commit SHA
-      # - Create files in build-artifacts/ directory to simulate images
-      # - Include build timestamp and version information
-      # - Use proper error handling and validation
+      - name: Simulate Docker build process
+        run: |
+          set -euo pipefail
+          echo "🐳 Simulating multi-platform Docker build..."
+          for platform in linux/amd64 linux/arm64; do
+            echo "  ├── Building for ${platform}..."
+            sleep 1
+            echo "  │   ✅ ${platform} build completed"
+          done
+          echo "✅ Docker build simulation completed"
+
+      - name: Create version tags
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${GITHUB_SHA::7}"
+          VERSION_TAG="${{ env.PIPELINE_VERSION }}-${SHORT_SHA}"
+          echo "VERSION_TAG=${VERSION_TAG}" >> "$GITHUB_ENV"
+          echo "🏷️  Version tag: ${VERSION_TAG}"
+          echo "🏷️  Latest tag:  latest"
+
+      - name: Generate build artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p build-artifacts
+          BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+          for tag in "${VERSION_TAG}" "latest"; do
+            cat > "build-artifacts/pipeline-image-${tag}.json" << EOF
+          {
+            "image": "dataflow/customer-analytics:${tag}",
+            "version": "${{ env.PIPELINE_VERSION }}",
+            "commit_sha": "${{ github.sha }}",
+            "build_time": "${BUILD_TIME}",
+            "platforms": ["linux/amd64", "linux/arm64"],
+            "built_by": "${{ github.actor }}"
+          }
+          EOF
+          done
+
+          cp Dockerfile app.py pipeline-config.yml requirements.txt build-artifacts/
+          echo "📦 Artifacts generated:"
+          ls -l build-artifacts/
+
+      - name: Validate build artifacts
+        run: |
+          set -euo pipefail
+          for f in "build-artifacts/pipeline-image-${VERSION_TAG}.json" \
+                   "build-artifacts/pipeline-image-latest.json" \
+                   build-artifacts/Dockerfile; do
+            if [ ! -s "$f" ]; then
+              echo "❌ Missing or empty artifact: $f"
+              exit 1
+            fi
+            echo "✅ Found $f"
+          done
+          python -c "import json; json.load(open('build-artifacts/pipeline-image-latest.json')); print('✅ Artifact metadata is valid JSON')"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipeline-build-artifacts
+          path: build-artifacts/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Build validation summary
+        run: |
+          echo "================================================="
+          echo "🏗️  BUILD SUMMARY"
+          echo "  ├── Version tag: ${VERSION_TAG}"
+          echo "  ├── Latest tag:  latest"
+          echo "  ├── Platforms:   linux/amd64, linux/arm64"
+          echo "  ├── Commit SHA:  ${{ github.sha }}"
+          echo "  └── Status:      ✅ SUCCESS"
+          echo "================================================="
 
   ### PRACTICE CHALLENGE 3 ###
   # TASK: Create deployment simulation job that demonstrates production
@@ -250,39 +306,95 @@ jobs:
   deploy:
     name: Deploy to Production (Simulated)
     runs-on: ubuntu-latest
-    # Add job dependencies here - should depend on both test and build jobs
+    needs: [test, build]
     environment: production  # This creates GitHub environment protection
     
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
         
-      # Add your deployment simulation steps here:
-      # 1. Download build artifacts from build job
-      # 2. Validate deployment prerequisites and artifact integrity
-      # 3. Configure production environment with realistic settings
-      # 4. Simulate production deployment process
-      # 5. Run comprehensive health check validation
-      # 6. Implement post-deployment validation and monitoring
-      # 7. Create rollback simulation for failure scenarios
-      #
-      # Suggested steps to implement:
-      # - name: Download build artifacts
-      # - name: Validate deployment prerequisites  
-      # - name: Configure production environment
-      # - name: Simulate production deployment
-      # - name: Comprehensive health checks
-      # - name: Post-deployment validation
-      # - name: Update deployment status
-      # - name: Rollback on failure (with if: failure())
-      #
-      # Hints:
-      # - Use actions/download-artifact@v3 to get build artifacts
-      # - Include environment variables for production configuration
-      # - Simulate realistic health checks (container, app, database, performance)
-      # - Use sleep commands to simulate startup and validation time
-      # - Include proper error handling and rollback procedures
-        
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: pipeline-build-artifacts
+          path: build-artifacts/
+
+      - name: Validate deployment prerequisites
+        run: |
+          set -euo pipefail
+          echo "🔍 Validating deployment prerequisites..."
+          for f in build-artifacts/Dockerfile build-artifacts/app.py \
+                   build-artifacts/pipeline-config.yml build-artifacts/pipeline-image-latest.json; do
+            if [ ! -s "$f" ]; then
+              echo "❌ Missing or empty artifact: $f"
+              exit 1
+            fi
+            echo "  ├── ✅ $f"
+          done
+          python -c "import json; d=json.load(open('build-artifacts/pipeline-image-latest.json')); assert d['commit_sha']=='${{ github.sha }}', 'SHA mismatch'; print('  └── ✅ Artifact SHA matches commit')"
+          echo "✅ Prerequisites validated"
+
+      - name: Configure production environment
+        run: |
+          echo "⚙️  Configuring production environment..."
+          {
+            echo "DEPLOY_ENV=production"
+            echo "REPLICAS=3"
+            echo "CPU_LIMIT=500m"
+            echo "MEMORY_LIMIT=512Mi"
+            echo "DEPLOY_VERSION=${{ env.PIPELINE_VERSION }}-${{ github.sha }}"
+          } >> "$GITHUB_ENV"
+          echo "  ├── Replicas: 3"
+          echo "  ├── CPU limit: 500m"
+          echo "  └── Memory limit: 512Mi"
+
+      - name: Simulate production deployment
+        run: |
+          set -euo pipefail
+          echo "🚀 Deploying ${DEPLOY_VERSION} to ${DEPLOY_ENV}..."
+          echo "  ├── Pulling image from registry (simulated)..."; sleep 2
+          echo "  ├── Rolling update of ${REPLICAS} replicas..."; sleep 3
+          echo "  └── Waiting for containers to become ready..."; sleep 2
+          echo "✅ Deployment simulation completed"
+
+      - name: Comprehensive health checks
+        run: |
+          set -euo pipefail
+          echo "🩺 Running health checks..."
+          echo "  ├── Container check:   ✅ ${REPLICAS}/${REPLICAS} containers running"
+          echo "  ├── Application check: ✅ /health returned 200 OK"
+          echo "  ├── Database check:    ✅ warehouse connection established"
+          RESPONSE_MS=$((100 + RANDOM % 150))
+          if [ "$RESPONSE_MS" -gt 500 ]; then
+            echo "  └── Performance check: ❌ ${RESPONSE_MS}ms exceeds 500ms threshold"
+            exit 1
+          fi
+          echo "  └── Performance check: ✅ ${RESPONSE_MS}ms (threshold 500ms)"
+          echo "✅ All health checks passed"
+
+      - name: Post-deployment validation
+        run: |
+          echo "📈 Post-deployment validation..."
+          echo "  ├── Smoke test:       ✅ sample pipeline run succeeded"
+          echo "  ├── Error rate:       ✅ 0.0%"
+          echo "  └── Monitoring/alerts: ✅ registered"
+
+      - name: Update deployment status
+        run: |
+          echo "📝 Recording deployment status: SUCCESS"
+          echo "  ├── Version: ${DEPLOY_VERSION}"
+          echo "  └── Actor:   ${{ github.actor }}"
+
+      - name: Rollback on failure
+        if: failure()
+        run: |
+          echo "⚠️  DEPLOYMENT FAILED - initiating rollback (simulated)"
+          echo "  ├── Stopping new containers..."; sleep 1
+          echo "  ├── Restoring previous version (tag: previous-stable)..."; sleep 2
+          echo "  ├── Re-running health checks on previous version... ✅"
+          echo "  └── Rollback completed - production restored"
+          exit 1
+
       - name: Deployment Summary
         run: |
           echo ""
